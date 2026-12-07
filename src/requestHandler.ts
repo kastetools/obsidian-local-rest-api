@@ -50,8 +50,11 @@ import {
   SearchJsonResponseItem,
 } from "./types";
 import {
-  constantTimeEquals,
-} from "./utils";
+  ApiToken,
+  CredentialOutcome,
+  credentialRecognized,
+  evaluateCredential,
+} from "./tokens";
 import {
   formatEntityTag,
   parseEntityTagCondition,
@@ -221,6 +224,13 @@ export default class RequestHandler {
   api: express.Express;
   manifest: PluginManifest;
   settings: LocalRestApiSettings;
+  /**
+   * Supplies the scoped tokens currently in effect (a live snapshot of the shared
+   * registry). The plugin sets this on load; the default keeps the handler usable on
+   * its own -- with no tokens, only the legacy `settings.apiKey` authorizes requests,
+   * which is exactly the pre-multi-token behaviour.
+   */
+  tokenResolver: () => ApiToken[] = () => [];
 
   apiExtensionRouter: express.Router;
   publicApiExtensionRouter: express.Router;
@@ -326,12 +336,47 @@ export default class RequestHandler {
     return req.get(this.settings.authorizationHeaderName ?? "Authorization");
   }
 
+  /** This server's own vault name, matched against each token's allowed-vault list. */
+  private vaultName(): string {
+    return this.app.vault.getName();
+  }
+
+  /** Whether the request mutates the vault; reads are GET/HEAD/OPTIONS. */
+  private requestIsWrite(req: express.Request): boolean {
+    return !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase());
+  }
+
+  private credentialContext(req: express.Request) {
+    return {
+      presented: this.authorizationHeader(req),
+      tokens: this.tokenResolver(),
+      legacyApiKey: this.settings.apiKey,
+      vaultName: this.vaultName(),
+      isWrite: this.requestIsWrite(req),
+    };
+  }
+
+  /**
+   * The full authorization verdict for a request: whether its bearer matches a known
+   * token, and if so whether that token is scoped to this vault and this operation.
+   * Comparison runs in constant time (see {@link evaluateCredential}) so response
+   * timing does not reveal how much of a guessed key was right.
+   */
+  authorizeRequest(req: express.Request): CredentialOutcome {
+    return evaluateCredential(this.credentialContext(req));
+  }
+
+  /**
+   * Whether the presented secret matches some known token at all, ignoring vault and
+   * write scope. Used by the failed-auth throttle so a real token used where it is not
+   * allowed is not mistaken for a brute-force guess.
+   */
+  requestPresentsKnownCredential(req: express.Request): boolean {
+    return credentialRecognized(this.credentialContext(req));
+  }
+
   requestIsAuthenticated(req: express.Request): boolean {
-    const presented = this.authorizationHeader(req);
-    if (presented === undefined) return false;
-    // Constant-time: `===` would let response timing reveal how much of a
-    // guessed key was right. Whether a header was sent at all is not secret.
-    return constantTimeEquals(presented, `Bearer ${this.settings.apiKey}`);
+    return this.authorizeRequest(req) === "authorized";
   }
 
   /**
@@ -426,7 +471,9 @@ export default class RequestHandler {
    * the extension and is no guess against this key.
    */
   private credentialIsRejected(req: express.Request): boolean {
-    if (this.requestIsAuthenticated(req)) return false;
+    // A recognised token is never a brute-force guess, even when it is refused for being
+    // out of vault scope or read-only -- so it must not feed the failed-auth throttle.
+    if (this.requestPresentsKnownCredential(req)) return false;
     const verdict = this.signedUrlVerdict(req);
     if (verdict === "ok") return false;
     if (verdict !== null) return true;
@@ -461,8 +508,26 @@ export default class RequestHandler {
       "/openapi.json",
     ];
 
-    if (authenticationExemptRoutes.includes(req.path) || this.requestIsAuthenticated(req)) {
+    if (authenticationExemptRoutes.includes(req.path)) {
       next();
+      return;
+    }
+
+    const outcome = this.authorizeRequest(req);
+    if (outcome === "authorized") {
+      next();
+      return;
+    }
+    // A recognised token refused for vault or write scope is a 403, not a 401, and does
+    // not fall through to signed-URL handling: the caller authenticated, it simply may
+    // not do this here.
+    if (outcome === "vault-denied" || outcome === "write-denied") {
+      this.returnCannedResponse(res, {
+        errorCode:
+          outcome === "vault-denied"
+            ? ErrorCode.VaultAccessNotAllowed
+            : ErrorCode.WriteAccessNotAllowed,
+      });
       return;
     }
 
@@ -3013,13 +3078,22 @@ export default class RequestHandler {
     mcpRouter.use(cors(corsOptions));
     mcpRouter.use(authenticationFailureLimiter);
     mcpRouter.use((req, res, next) => {
-      if (!this.requestIsAuthenticated(req)) {
-        this.returnCannedResponse(res, {
-          errorCode: ErrorCode.ApiKeyAuthorizationRequired,
-        });
+      const outcome = this.authorizeRequest(req);
+      if (outcome === "authorized") {
+        next();
         return;
       }
-      next();
+      // MCP requests are POSTs, so a read-only token cannot reach MCP (write-denied);
+      // a token out of this vault's scope is vault-denied. Both are 403s; an unknown
+      // or absent credential stays a 401.
+      this.returnCannedResponse(res, {
+        errorCode:
+          outcome === "vault-denied"
+            ? ErrorCode.VaultAccessNotAllowed
+            : outcome === "write-denied"
+              ? ErrorCode.WriteAccessNotAllowed
+              : ErrorCode.ApiKeyAuthorizationRequired,
+      });
     });
     // Body parsing runs before the version filter: deciding what an unrecognised version
     // header means requires knowing whether the request is sessionless- or sessionful-shaped, and

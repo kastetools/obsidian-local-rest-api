@@ -41,6 +41,10 @@ export const ERROR_CODE_MESSAGES: Record<ErrorCode, string> = {
     "Document frontmatter could not be parsed.",
   [ErrorCode.ApiKeyAuthorizationRequired]:
     "Authorization required.  Find your API Key in the 'Local REST API with MCP' section of your Obsidian settings.",
+  [ErrorCode.VaultAccessNotAllowed]:
+    "This token is not authorized to access this vault.",
+  [ErrorCode.WriteAccessNotAllowed]:
+    "This token is read-only and may not modify this vault.",
   [ErrorCode.TooManyAuthenticationFailures]:
     "Too many failed authentication attempts.  Requests presenting an incorrect API key or signed URL are refused until the window ends; see the Retry-After header.  Requests with the correct API key are unaffected.",
   [ErrorCode.ContentTypeSpecificationRequired]:

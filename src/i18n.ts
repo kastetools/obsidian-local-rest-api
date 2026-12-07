@@ -186,6 +186,30 @@ const en = {
     "The settings below are potentially dangerous and are intended for use only by people who know what they are doing. Do not change any of these settings if you do not understand what that setting is used for and what security impacts changing that setting will have.",
   "advanced.noWarranty":
     "Use of this software is licensed to you under the MIT license, and it is important that you understand that this license provides you with no warranty. For the complete license text please see {licenseLink}.",
+
+  /* --- access tokens --- */
+  "tokens.heading": "Access tokens",
+  "tokens.headingDesc":
+    "Scoped tokens, shared across all your vaults. Each token names which vaults it may reach and whether it may write. This supplements the single API key above.",
+  "tokens.intro":
+    "Tokens are stored in a shared file outside any vault, so one token can be authorized for several vaults at once. A token only works in a vault whose name you have ticked below.",
+  "tokens.empty": "No tokens yet. Add one to grant scoped, per-vault access.",
+  "tokens.label": "Label",
+  "tokens.labelPlaceholder": "e.g. AI assistant",
+  "tokens.secret": "Token",
+  "tokens.regenerate": "Regenerate",
+  "tokens.regenerateConfirm":
+    "Replace this token's secret? Any client using the old secret will stop working immediately.",
+  "tokens.canWrite": "Allow writes",
+  "tokens.canWriteDesc": "When off, this token may only read; all writes are refused.",
+  "tokens.allVaults": "All vaults",
+  "tokens.allVaultsDesc":
+    "When on, this token reaches every vault. Turn off to choose specific vaults below.",
+  "tokens.vaultsHeading": "Allowed vaults",
+  "tokens.delete": "Delete",
+  "tokens.deleteConfirm": "Delete the token \"{label}\"? This cannot be undone.",
+  "tokens.add": "Add token",
+  "tokens.currentVaultNote": "This vault is \"{vault}\".",
 } as const;
 
 /* ------------------------------------------------------------------ */
@@ -365,6 +389,29 @@ const zh: Translations = {
     "以下设置可能存在安全风险，仅供了解其作用的人使用。如果您不了解某项设置的用途及其安全影响，请不要更改它。",
   "advanced.noWarranty":
     "本软件的使用根据 MIT 许可证授权给您，请务必理解该许可证不提供任何担保。完整的许可证文本请参阅 {licenseLink}。",
+
+  /* --- access tokens --- */
+  "tokens.heading": "访问令牌",
+  "tokens.headingDesc":
+    "作用域令牌，在你的所有库之间共享。每个令牌指定它可访问哪些库以及是否可写。这是对上方单一 API 密钥的补充。",
+  "tokens.intro":
+    "令牌存储在任何库之外的共享文件中，因此一个令牌可同时被授权访问多个库。只有勾选了某个库，令牌才能在该库中生效。",
+  "tokens.empty": "暂无令牌。添加一个以授予按库隔离的作用域访问权限。",
+  "tokens.label": "标签",
+  "tokens.labelPlaceholder": "例如：AI 助手",
+  "tokens.secret": "令牌",
+  "tokens.regenerate": "重新生成",
+  "tokens.regenerateConfirm":
+    "替换此令牌的密钥？使用旧密钥的客户端将立即失效。",
+  "tokens.canWrite": "允许写入",
+  "tokens.canWriteDesc": "关闭时，此令牌只能读取；所有写入都会被拒绝。",
+  "tokens.allVaults": "所有库",
+  "tokens.allVaultsDesc": "开启时，此令牌可访问所有库。关闭以在下方选择特定库。",
+  "tokens.vaultsHeading": "允许访问的库",
+  "tokens.delete": "删除",
+  "tokens.deleteConfirm": "删除令牌「{label}」？此操作不可撤销。",
+  "tokens.add": "添加令牌",
+  "tokens.currentVaultNote": "当前库为「{vault}」。",
 };
 
 /* ------------------------------------------------------------------ */

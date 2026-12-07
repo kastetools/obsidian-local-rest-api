@@ -140,6 +140,76 @@ describe("requestHandler", () => {
     });
   });
 
+  describe("multi-token vault authorization", () => {
+    const readRoute = "/vault/";
+    const writeRoute = "/vault/test.md";
+
+    beforeEach(() => {
+      // Drop the legacy broad key so token scoping is what decides each request.
+      delete handler.settings.apiKey;
+      // @ts-ignore: mock vault exposes a settable name
+      app.vault._name = "Work";
+    });
+
+    const setVault = (name: string) => {
+      // @ts-ignore: mock vault exposes a settable name
+      app.vault._name = name;
+    };
+    const useTokens = (
+      tokens: { id: string; label: string; token: string; vaults: string[]; canWrite: boolean }[],
+    ) => {
+      handler.tokenResolver = () => tokens;
+    };
+
+    test("a token scoped to this vault authorizes a read", async () => {
+      useTokens([{ id: "1", label: "", token: "tok", vaults: ["Work"], canWrite: true }]);
+      await request(server).get(readRoute).set("Authorization", "Bearer tok").expect(200);
+    });
+
+    test("a token not scoped to this vault is forbidden (403)", async () => {
+      useTokens([{ id: "1", label: "", token: "tok", vaults: ["Other"], canWrite: true }]);
+      await request(server).get(readRoute).set("Authorization", "Bearer tok").expect(403);
+    });
+
+    test("an empty vault list spans every vault", async () => {
+      useTokens([{ id: "1", label: "", token: "tok", vaults: [], canWrite: true }]);
+      setVault("anything");
+      await request(server).get(readRoute).set("Authorization", "Bearer tok").expect(200);
+    });
+
+    test("one token can serve several named vaults but no others", async () => {
+      useTokens([{ id: "1", label: "", token: "tok", vaults: ["Work", "Personal"], canWrite: true }]);
+      await request(server).get(readRoute).set("Authorization", "Bearer tok").expect(200);
+      setVault("Personal");
+      await request(server).get(readRoute).set("Authorization", "Bearer tok").expect(200);
+      setVault("Secret");
+      await request(server).get(readRoute).set("Authorization", "Bearer tok").expect(403);
+    });
+
+    test("a read-only token may read but not write (403 on write)", async () => {
+      useTokens([{ id: "1", label: "", token: "ro", vaults: ["Work"], canWrite: false }]);
+      await request(server).get(readRoute).set("Authorization", "Bearer ro").expect(200);
+      await request(server)
+        .put(writeRoute)
+        .set("Authorization", "Bearer ro")
+        .set("Content-Type", "text/markdown")
+        .send("hi")
+        .expect(403);
+    });
+
+    test("an unknown token is unauthorized (401)", async () => {
+      useTokens([{ id: "1", label: "", token: "tok", vaults: ["Work"], canWrite: true }]);
+      await request(server).get(readRoute).set("Authorization", "Bearer nope").expect(401);
+    });
+
+    test("the legacy apiKey still authorizes every vault and operation", async () => {
+      handler.settings.apiKey = "my api key";
+      useTokens([]);
+      setVault("whatever");
+      await request(server).get(readRoute).set("Authorization", "Bearer my api key").expect(200);
+    });
+  });
+
   describe("root", () => {
     test("withhout auth", async () => {
       const result = await request(server).get("/").expect(200);

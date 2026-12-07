@@ -55,6 +55,17 @@ export {
   type LocalRestApiPublicApi,
 } from "./publicApi";
 import { PluginManifest } from "obsidian";
+import * as fsSync from "fs";
+import * as nodePath from "path";
+import {
+  TokenRegistry,
+  ensureVaultRegistered,
+  generateTokenSecret,
+  newToken,
+  readTokenRegistry,
+  tokenRegistryPath,
+  writeTokenRegistry,
+} from "./tokens";
 import { configureHttpServerTimeouts } from "./serverTimeouts";
 import { closeServer, describeServerError, listenServer } from "./serverBinding";
 
@@ -77,6 +88,9 @@ export default class LocalRestApi extends Plugin {
   };
   private readonly serverStatusListeners = new Set<() => void>();
   requestHandler: RequestHandler;
+  /** In-memory snapshot of the shared, cross-vault token registry. */
+  tokenRegistry: TokenRegistry = { tokens: [], knownVaults: [] };
+  private tokenWatcher: fsSync.FSWatcher | null = null;
 
   async onload() {
     await this.loadSettings();
@@ -87,6 +101,13 @@ export default class LocalRestApi extends Plugin {
       this.settings
     );
     this.requestHandler.setupRouter();
+
+    // Announce this vault into the shared registry and feed its scoped tokens to the
+    // request handler. The resolver is read live on each request, so a later reload (or
+    // an edit from another vault) takes effect without rebuilding the handler.
+    this.tokenRegistry = ensureVaultRegistered(this.app.vault.getName());
+    this.requestHandler.tokenResolver = () => this.tokenRegistry.tokens;
+    this.startTokenRegistryWatch();
 
     if (!this.settings.apiKey) {
       this.settings.apiKey = forge.md.sha256
@@ -269,9 +290,46 @@ export default class LocalRestApi extends Plugin {
     ++this.refreshGeneration;
     window.clearTimeout(this.refreshTimer);
     this.serverStatusListeners.clear();
+    this.tokenWatcher?.close();
+    this.tokenWatcher = null;
     this.requestHandler?.dispose();
     void closeServer(this.secureServer);
     void closeServer(this.insecureServer);
+  }
+
+  /** Re-read the shared registry from disk into the in-memory snapshot. */
+  reloadTokenRegistry(): TokenRegistry {
+    this.tokenRegistry = readTokenRegistry();
+    return this.tokenRegistry;
+  }
+
+  /** Persist a new registry state and update the in-memory snapshot in lockstep. */
+  async saveTokenRegistry(registry: TokenRegistry): Promise<void> {
+    writeTokenRegistry(registry);
+    this.tokenRegistry = registry;
+  }
+
+  /**
+   * Watch the registry file's directory so an edit made from another vault's settings
+   * tab is picked up here without a reload. Best-effort: a platform where watching
+   * fails simply falls back to the snapshot taken on load (and refreshed whenever this
+   * vault's own settings tab reads it).
+   */
+  private startTokenRegistryWatch(): void {
+    if (this.tokenWatcher) return;
+    const file = tokenRegistryPath();
+    const dir = nodePath.dirname(file);
+    const base = nodePath.basename(file);
+    try {
+      fsSync.mkdirSync(dir, { recursive: true });
+      this.tokenWatcher = fsSync.watch(dir, (_event, filename) => {
+        if (filename === null || filename === base) {
+          this.reloadTokenRegistry();
+        }
+      });
+    } catch {
+      this.tokenWatcher = null;
+    }
   }
 
   async loadSettings() {
@@ -701,6 +759,144 @@ export class LocalRestApiSettingTab extends PluginSettingTab {
     modal.open();
   }
 
+  /**
+   * Renders the shared, cross-vault token manager into `containerEl`.
+   *
+   * Re-reads the registry from disk each time so edits made from another vault are
+   * reflected, then rebuilds the panel. Every mutation writes the whole registry back
+   * (atomically) and re-renders, so the in-memory snapshot the request handler reads and
+   * the on-disk file stay in lockstep.
+   */
+  private renderTokenManager(containerEl: HTMLElement): void {
+    const registry = this.plugin.reloadTokenRegistry();
+    const currentVault = this.plugin.app.vault.getName();
+    const vaults = registry.knownVaults.includes(currentVault)
+      ? registry.knownVaults
+      : [currentVault, ...registry.knownVaults];
+
+    containerEl.empty();
+    const persist = () => this.plugin.saveTokenRegistry(registry);
+    const rerender = () => this.renderTokenManager(containerEl);
+
+    containerEl.createEl("p", { text: t("tokens.intro") });
+    containerEl.createEl("p", {
+      text: t("tokens.currentVaultNote", { vault: currentVault }),
+    });
+
+    if (registry.tokens.length === 0) {
+      containerEl.createEl("p", { text: t("tokens.empty") });
+    }
+
+    for (const token of registry.tokens) {
+      const card = containerEl.createDiv({ cls: "token-card" });
+
+      new Setting(card).setName(t("tokens.label")).addText((text) =>
+        text
+          .setPlaceholder(t("tokens.labelPlaceholder"))
+          .setValue(token.label)
+          .onChange((value) => {
+            token.label = value;
+            void persist();
+          }),
+      );
+
+      const secretRow = new Setting(card).setName(t("tokens.secret"));
+      this.renderCopyableValue(
+        secretRow.controlEl,
+        token.token,
+        t("tokens.secret"),
+        "inline-copyable-value",
+      );
+      secretRow.addButton((btn) =>
+        btn.setButtonText(t("tokens.regenerate")).onClick(() => {
+          this.confirmDestructiveAction({
+            title: t("tokens.regenerate"),
+            message: t("tokens.regenerateConfirm"),
+            confirmText: t("tokens.regenerate"),
+            onConfirm: () => {
+              token.token = generateTokenSecret();
+              void persist();
+              rerender();
+            },
+          });
+        }),
+      );
+
+      new Setting(card)
+        .setName(t("tokens.canWrite"))
+        .setDesc(t("tokens.canWriteDesc"))
+        .addToggle((toggle) =>
+          toggle.setValue(token.canWrite).onChange((value) => {
+            token.canWrite = value;
+            void persist();
+          }),
+        );
+
+      const allVaults = token.vaults.length === 0;
+      new Setting(card)
+        .setName(t("tokens.allVaults"))
+        .setDesc(t("tokens.allVaultsDesc"))
+        .addToggle((toggle) =>
+          toggle.setValue(allVaults).onChange((value) => {
+            // Turning off a blanket grant defaults to just this vault, so the token does
+            // not silently keep broad access while the per-vault checkboxes imply none.
+            token.vaults = value ? [] : [currentVault];
+            void persist();
+            rerender();
+          }),
+        );
+
+      if (!allVaults) {
+        const vaultList = card.createDiv({ cls: "token-vaults" });
+        vaultList.createEl("div", {
+          cls: "token-vaults-heading",
+          text: t("tokens.vaultsHeading"),
+        });
+        for (const vaultName of vaults) {
+          new Setting(vaultList).setName(vaultName).addToggle((toggle) =>
+            toggle.setValue(token.vaults.includes(vaultName)).onChange((value) => {
+              if (value) {
+                if (!token.vaults.includes(vaultName)) token.vaults.push(vaultName);
+              } else {
+                token.vaults = token.vaults.filter((v) => v !== vaultName);
+              }
+              void persist();
+            }),
+          );
+        }
+      }
+
+      new Setting(card).addButton((btn) =>
+        btn
+          .setButtonText(t("tokens.delete"))
+          .setDestructive()
+          .onClick(() => {
+            this.confirmDestructiveAction({
+              title: t("tokens.delete"),
+              message: t("tokens.deleteConfirm", { label: token.label || token.id }),
+              confirmText: t("tokens.delete"),
+              onConfirm: () => {
+                registry.tokens = registry.tokens.filter((t) => t !== token);
+                void persist();
+                rerender();
+              },
+            });
+          }),
+      );
+    }
+
+    new Setting(containerEl).addButton((btn) =>
+      btn
+        .setButtonText(t("tokens.add"))
+        .setCta()
+        .onClick(() => {
+          registry.tokens.push(newToken(""));
+          void persist();
+          rerender();
+        }),
+    );
+  }
+
   getSettingDefinitions(): SettingDefinitionItem[] {
     this.containerEl.classList.add("obsidian-local-rest-api-settings");
 
@@ -789,6 +985,19 @@ export class LocalRestApiSettingTab extends PluginSettingTab {
             name: t("setting.insecureServer"),
             desc: t("setting.insecureServerDesc"),
             control: { type: "toggle", key: "enableInsecureServer" },
+          },
+          {
+            type: "page",
+            name: t("tokens.heading"),
+            desc: t("tokens.headingDesc"),
+            items: [
+              {
+                name: t("tokens.heading"),
+                render: (setting) => {
+                  this.renderTokenManager(this.prepareCustomContent(setting));
+                },
+              },
+            ],
           },
           {
             type: "page",

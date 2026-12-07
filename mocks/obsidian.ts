@@ -81,6 +81,12 @@ export class FileSystemAdapter extends DataAdapter {
 
 export class Vault {
   configDir = ".obsidian";
+  _name = "vault";
+
+  getName(): string {
+    return this._name;
+  }
+
   _getAbstractFileByPath: TFile | null = new TFile();
   _read = "";
   _cachedRead = "";
